@@ -1,21 +1,10 @@
 /**
  * drawingCanvas.ts
  * ----------------
- * Pure drawing-engine — no React, no DOM refs.
- * Operates on an OffscreenCanvas (or regular Canvas) pixel buffer.
- * Supports:
- *   • Pen strokes with pressure-like width variation
- *   • Eraser
- *   • 50-step undo history
- *   • Pan (offset) and zoom
- *   • Clear
- *   • Export to PNG data-URL
+ * Drawing engine with transparent background so the camera shows through.
+ * Uses a large offscreen canvas (5000×5000) for infinite panning headroom.
+ * Zoom / pan via source-rect math in render().
  */
-
-export interface StrokePoint {
-  x: number;
-  y: number;
-}
 
 export interface DrawOptions {
   color: string;
@@ -23,40 +12,40 @@ export interface DrawOptions {
   opacity: number;
 }
 
+const OFFSCREEN = 5000;   // large fixed offscreen canvas size
 const MAX_UNDO = 50;
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 5.0;
 
 export class DrawingCanvas {
-  private ctx: CanvasRenderingContext2D;
-  private width: number;
-  private height: number;
+  private display: HTMLCanvasElement;
+  private dctx: CanvasRenderingContext2D;
 
-  // Infinite virtual canvas (buffer)
-  private buffer: HTMLCanvasElement;
-  private bufCtx: CanvasRenderingContext2D;
+  // Large offscreen canvas — transparent background
+  private off: HTMLCanvasElement;
+  private octx: CanvasRenderingContext2D;
 
-  // State
+  width: number;
+  height: number;
   zoom = 1.0;
-  offsetX = 0;
-  offsetY = 0;
+  panX = 0;   // pan in screen-pixels (how much the view has shifted)
+  panY = 0;
 
   private undoStack: ImageData[] = [];
   private strokeActive = false;
-  private lastPoint: StrokePoint | null = null;
+  private lastPoint: { x: number; y: number } | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
+    this.display = canvas;
     this.width = canvas.width;
     this.height = canvas.height;
-    this.ctx = canvas.getContext("2d")!;
+    this.dctx = canvas.getContext("2d")!;
 
-    // Buffer: 3× larger than viewport for panning headroom
-    this.buffer = document.createElement("canvas");
-    this.buffer.width = this.width * 3;
-    this.buffer.height = this.height * 3;
-    this.bufCtx = this.buffer.getContext("2d")!;
-    this.bufCtx.fillStyle = "#0d0d14";
-    this.bufCtx.fillRect(0, 0, this.buffer.width, this.buffer.height);
+    this.off = document.createElement("canvas");
+    this.off.width = OFFSCREEN;
+    this.off.height = OFFSCREEN;
+    this.octx = this.off.getContext("2d")!;
+    // Leave transparent — camera canvas shows through underneath
   }
 
   resize(w: number, h: number) {
@@ -65,23 +54,35 @@ export class DrawingCanvas {
     this.render();
   }
 
-  // ── Coordinate transform ─────────────────────────────────
-  // screen → buffer
-  private screenToBuffer(sx: number, sy: number): StrokePoint {
+  // ── Coordinate transform: screen → offscreen ─────────────
+  // At zoom=1 pan=0, screen center maps to offscreen center (OFFSCREEN/2, OFFSCREEN/2)
+  private s2o(sx: number, sy: number): { x: number; y: number } {
+    const ocx = OFFSCREEN / 2;
+    const ocy = OFFSCREEN / 2;
     return {
-      x: (sx - this.offsetX) / this.zoom + this.buffer.width / 2 - this.width / (2 * this.zoom),
-      y: (sy - this.offsetY) / this.zoom + this.buffer.height / 2 - this.height / (2 * this.zoom),
+      x: ocx + (sx - this.width / 2 - this.panX) / this.zoom,
+      y: ocy + (sy - this.height / 2 - this.panY) / this.zoom,
     };
+  }
+
+  // ── Render viewport from offscreen to display ─────────────
+  render() {
+    const { width: sw, height: sh, zoom, panX, panY } = this;
+    const ocx = OFFSCREEN / 2;
+    const ocy = OFFSCREEN / 2;
+
+    const srcW = sw / zoom;
+    const srcH = sh / zoom;
+    const srcX = ocx - (sw / 2 + panX) / zoom;
+    const srcY = ocy - (sh / 2 + panY) / zoom;
+
+    this.dctx.clearRect(0, 0, sw, sh);
+    this.dctx.drawImage(this.off, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
   }
 
   // ── Undo ─────────────────────────────────────────────────
   private saveSnapshot() {
-    const snap = this.bufCtx.getImageData(
-      0,
-      0,
-      this.buffer.width,
-      this.buffer.height
-    );
+    const snap = this.octx.getImageData(0, 0, OFFSCREEN, OFFSCREEN);
     this.undoStack.push(snap);
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
   }
@@ -89,34 +90,33 @@ export class DrawingCanvas {
   undo() {
     const snap = this.undoStack.pop();
     if (snap) {
-      this.bufCtx.putImageData(snap, 0, 0);
+      this.octx.putImageData(snap, 0, 0);
       this.render();
     }
   }
 
-  // ── Clear ────────────────────────────────────────────────
+  // ── Clear (transparent, not filled) ──────────────────────
   clear() {
     this.saveSnapshot();
-    this.bufCtx.fillStyle = "#0d0d14";
-    this.bufCtx.fillRect(0, 0, this.buffer.width, this.buffer.height);
+    this.octx.clearRect(0, 0, OFFSCREEN, OFFSCREEN);
     this.render();
   }
 
-  // ── Pan / Zoom ───────────────────────────────────────────
+  // ── Pan / Zoom ────────────────────────────────────────────
   pan(dx: number, dy: number) {
-    this.offsetX += dx;
-    this.offsetY += dy;
+    this.panX += dx;
+    this.panY += dy;
     this.render();
   }
 
-  zoomBy(delta: number, anchor?: StrokePoint): boolean {
+  zoomBy(delta: number, anchor?: { x: number; y: number }): boolean {
     const newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom + delta));
     if (newZoom === this.zoom) return false;
 
     if (anchor) {
       // Keep anchor point fixed on screen
-      this.offsetX = anchor.x - (anchor.x - this.offsetX) * (newZoom / this.zoom);
-      this.offsetY = anchor.y - (anchor.y - this.offsetY) * (newZoom / this.zoom);
+      this.panX = anchor.x - (anchor.x - this.panX) * (newZoom / this.zoom);
+      this.panY = anchor.y - (anchor.y - this.panY) * (newZoom / this.zoom);
     }
     this.zoom = newZoom;
     this.render();
@@ -125,85 +125,83 @@ export class DrawingCanvas {
 
   resetView() {
     this.zoom = 1.0;
-    this.offsetX = 0;
-    this.offsetY = 0;
+    this.panX = 0;
+    this.panY = 0;
     this.render();
   }
 
-  // ── Drawing ──────────────────────────────────────────────
+  // ── Pen strokes ───────────────────────────────────────────
   beginStroke(sx: number, sy: number, opts: DrawOptions) {
     this.saveSnapshot();
     this.strokeActive = true;
-    this.lastPoint = this.screenToBuffer(sx, sy);
+    const p = this.s2o(sx, sy);
+    this.lastPoint = p;
 
-    this.bufCtx.globalCompositeOperation = "source-over";
-    this.bufCtx.strokeStyle = opts.color;
-    this.bufCtx.lineWidth = opts.brushSize / this.zoom;
-    this.bufCtx.lineCap = "round";
-    this.bufCtx.lineJoin = "round";
-    this.bufCtx.globalAlpha = opts.opacity;
+    this.octx.globalCompositeOperation = "source-over";
+    this.octx.strokeStyle = opts.color;
+    this.octx.lineWidth = opts.brushSize / this.zoom;
+    this.octx.lineCap = "round";
+    this.octx.lineJoin = "round";
+    this.octx.globalAlpha = opts.opacity;
 
-    this.bufCtx.beginPath();
-    this.bufCtx.moveTo(this.lastPoint.x, this.lastPoint.y);
+    this.octx.beginPath();
+    this.octx.moveTo(p.x, p.y);
   }
 
   continueStroke(sx: number, sy: number) {
     if (!this.strokeActive || !this.lastPoint) return;
-    const bp = this.screenToBuffer(sx, sy);
+    const p = this.s2o(sx, sy);
 
     // Quadratic bezier for smooth curves
-    const mx = (this.lastPoint.x + bp.x) / 2;
-    const my = (this.lastPoint.y + bp.y) / 2;
-    this.bufCtx.quadraticCurveTo(this.lastPoint.x, this.lastPoint.y, mx, my);
-    this.bufCtx.stroke();
-    this.bufCtx.beginPath();
-    this.bufCtx.moveTo(mx, my);
+    const mx = (this.lastPoint.x + p.x) / 2;
+    const my = (this.lastPoint.y + p.y) / 2;
+    this.octx.quadraticCurveTo(this.lastPoint.x, this.lastPoint.y, mx, my);
+    this.octx.stroke();
+    this.octx.beginPath();
+    this.octx.moveTo(mx, my);
 
-    this.lastPoint = bp;
+    this.lastPoint = p;
     this.render();
   }
 
   endStroke() {
     this.strokeActive = false;
     this.lastPoint = null;
-    this.bufCtx.globalAlpha = 1.0;
+    this.octx.globalAlpha = 1.0;
   }
 
-  // ── Eraser ───────────────────────────────────────────────
+  // ── Eraser ────────────────────────────────────────────────
   erase(sx: number, sy: number, size: number) {
-    const bp = this.screenToBuffer(sx, sy);
-    const r = (size / 2) / this.zoom;
-    this.bufCtx.globalCompositeOperation = "destination-out";
-    this.bufCtx.beginPath();
-    this.bufCtx.arc(bp.x, bp.y, r, 0, Math.PI * 2);
-    this.bufCtx.fillStyle = "rgba(0,0,0,1)";
-    this.bufCtx.fill();
-    this.bufCtx.globalCompositeOperation = "source-over";
+    const p = this.s2o(sx, sy);
+    const r = size / 2 / this.zoom;
+    this.octx.globalCompositeOperation = "destination-out";
+    this.octx.beginPath();
+    this.octx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    this.octx.fillStyle = "rgba(0,0,0,1)";
+    this.octx.fill();
+    this.octx.globalCompositeOperation = "source-over";
     this.render();
   }
 
-  // ── Render viewport from buffer ──────────────────────────
-  render() {
-    this.ctx.clearRect(0, 0, this.width, this.height);
-
-    // Map: buffer centre → screen centre, then apply zoom + offset
-    const bw = this.buffer.width;
-    const bh = this.buffer.height;
-
-    const srcX = bw / 2 - this.width / (2 * this.zoom) - this.offsetX / this.zoom;
-    const srcY = bh / 2 - this.height / (2 * this.zoom) - this.offsetY / this.zoom;
-    const srcW = this.width / this.zoom;
-    const srcH = this.height / this.zoom;
-
-    this.ctx.drawImage(
-      this.buffer,
-      srcX, srcY, srcW, srcH,
-      0, 0, this.width, this.height
-    );
-  }
-
-  // ── Export ───────────────────────────────────────────────
+  // ── Export ────────────────────────────────────────────────
   exportPNG(): string {
-    return this.buffer.toDataURL("image/png");
+    // Flatten offscreen onto a white background for export
+    const tmp = document.createElement("canvas");
+    tmp.width = this.width;
+    tmp.height = this.height;
+    const tctx = tmp.getContext("2d")!;
+    tctx.fillStyle = "#0d0d14";
+    tctx.fillRect(0, 0, this.width, this.height);
+
+    const { zoom, panX, panY } = this;
+    const ocx = OFFSCREEN / 2;
+    const ocy = OFFSCREEN / 2;
+    const srcW = this.width / zoom;
+    const srcH = this.height / zoom;
+    const srcX = ocx - (this.width / 2 + panX) / zoom;
+    const srcY = ocy - (this.height / 2 + panY) / zoom;
+    tctx.drawImage(this.off, srcX, srcY, srcW, srcH, 0, 0, this.width, this.height);
+
+    return tmp.toDataURL("image/png");
   }
 }

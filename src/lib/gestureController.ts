@@ -1,17 +1,15 @@
 /**
  * gestureController.ts
  * --------------------
- * Translates per-frame finger states into high-level Gesture enums.
- * Uses a majority-vote sliding window (7 frames) for temporal stability.
- * Mirrors the Python GestureController exactly.
+ * Maps finger states → Gesture enum with 7-frame majority vote.
  */
 
 export enum Gesture {
-  IDLE = "IDLE",
-  DRAW = "DRAW",
-  ERASE = "ERASE",
-  CLEAR = "CLEAR",
-  PAN = "PAN",
+  IDLE     = "IDLE",
+  DRAW     = "DRAW",
+  ERASE    = "ERASE",
+  CLEAR    = "CLEAR",
+  PAN      = "PAN",
   UI_HOVER = "UI_HOVER",
 }
 
@@ -24,20 +22,17 @@ export interface FingerStates {
 }
 
 const GESTURE_WIN = 7;
-const MIN_VOTES = 3;
-const TOOLBAR_H = 72; // px — must match CSS --toolbar-h
-const UI_MARGIN = 24;
+const MIN_VOTES   = 3;
+// cursorY is in canvas-area space (0 = top of canvas area, just below toolbar)
+// We treat the top 60px of canvas-area as the UI hover zone
+const UI_HOVER_ZONE = 60;
 
 export class GestureController {
   private history: Gesture[] = [];
   current: Gesture = Gesture.IDLE;
 
-  private classify(
-    states: FingerStates | null,
-    cursorY: number | null
-  ): Gesture {
+  private classify(states: FingerStates | null, cursorY: number | null): Gesture {
     if (!states) return Gesture.IDLE;
-
     const { thumb: t, index: i, middle: m, ring: r, pinky: p } = states;
 
     // 1. Open palm → CLEAR
@@ -46,9 +41,7 @@ export class GestureController {
     // 2. Four fingers (no thumb) → PAN
     if (!t && i && m && r && p) return Gesture.PAN;
 
-    // UI hover zone
-    const inUIZone =
-      cursorY !== null && cursorY < TOOLBAR_H + UI_MARGIN;
+    const inUIZone = cursorY !== null && cursorY < UI_HOVER_ZONE;
     const auxOpen = (r ? 1 : 0) + (p ? 1 : 0);
 
     if (inUIZone && i && auxOpen <= 1) return Gesture.UI_HOVER;
@@ -83,7 +76,7 @@ export class GestureController {
   }
 }
 
-// ── Helpers for two-hand gestures ────────────────────────────
+// ── Two-hand gesture helpers ──────────────────────────────────
 export function isOpenPalm(s: FingerStates): boolean {
   return s.thumb && s.index && s.middle && s.ring && s.pinky;
 }
@@ -93,11 +86,10 @@ export function isFourFingers(s: FingerStates): boolean {
 }
 
 export function isFist(s: FingerStates): boolean {
-  return (
-    [s.thumb, s.index, s.middle, s.ring, s.pinky].filter(Boolean).length <= 1
-  );
+  return [s.thumb, s.index, s.middle, s.ring, s.pinky].filter(Boolean).length <= 1;
 }
 
 export function isIndexPose(s: FingerStates): boolean {
-  return s.index && !s.middle && (s.ring ? 0 : 0) + (s.pinky ? 0 : 0) <= 1;
+  // Index up, middle down, at most one of ring/pinky up
+  return s.index && !s.middle && (s.ring ? 1 : 0) + (s.pinky ? 1 : 0) <= 1;
 }

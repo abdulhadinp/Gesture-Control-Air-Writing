@@ -11,7 +11,7 @@ export default function AirWritingApp() {
   const [loading, setLoading] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
-  const [showCamera, setShowCamera] = useState(false);
+  const [showCamera, setShowCamera] = useState(true); // show camera as background by default
 
   // ── Tool state (kept in React state so toolbar rerenders) ──
   const [toolState, setToolState] = useState<AppState>({
