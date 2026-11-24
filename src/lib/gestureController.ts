@@ -1,8 +1,7 @@
 /**
  * gestureController.ts
  * --------------------
- * Translates finger states into high-level Gesture enums.
- * Uses a majority-vote sliding window (7 frames) for rock-solid temporal stability.
+ * High-speed, responsive gesture classification with jitter protection.
  */
 
 export enum Gesture {
@@ -21,8 +20,7 @@ export interface FingerStates {
   pinky: boolean;
 }
 
-const GESTURE_WIN = 7;
-const MIN_VOTES   = 3;
+const GESTURE_WIN = 4; // Fast 4-frame window (~65ms) for lightning-fast responsiveness
 
 export class GestureController {
   private history: Gesture[] = [];
@@ -32,20 +30,18 @@ export class GestureController {
     if (!states) return Gesture.IDLE;
     const { thumb: t, index: i, middle: m, ring: r, pinky: p } = states;
 
-    // 1. Open palm (all 5 fingers extended) → CLEAR
+    // 1. Open palm (all 5 extended) → CLEAR
     if (t && i && m && r && p) return Gesture.CLEAR;
 
-    // 2. Four fingers up (no thumb) → PAN
+    // 2. Four fingers up (thumb curled) → PAN
     if (!t && i && m && r && p) return Gesture.PAN;
 
-    // 3. Index + Middle fingers up → ERASE
-    const auxOpen = (r ? 1 : 0) + (p ? 1 : 0);
-    if (i && m && auxOpen <= 1) return Gesture.ERASE;
+    // 3. Index + Middle both up → ERASE
+    if (i && m) return Gesture.ERASE;
 
-    // 4. Index finger only up → DRAW
-    if (i && !m && auxOpen <= 1) return Gesture.DRAW;
+    // 4. Index up and Middle curled → DRAW (never misses even if pinky/ring relax)
+    if (i && !m) return Gesture.DRAW;
 
-    // 5. Default idle
     return Gesture.IDLE;
   }
 
@@ -54,12 +50,11 @@ export class GestureController {
     this.history.push(raw);
     if (this.history.length > GESTURE_WIN) this.history.shift();
 
-    if (this.history.length >= MIN_VOTES) {
-      const counts: Record<string, number> = {};
-      for (const g of this.history) counts[g] = (counts[g] ?? 0) + 1;
-      const winner = Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
-      this.current = winner as Gesture;
-    }
+    // Fast majority vote
+    const counts: Record<string, number> = {};
+    for (const g of this.history) counts[g] = (counts[g] ?? 0) + 1;
+    const winner = Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+    this.current = winner as Gesture;
 
     return this.current;
   }
@@ -84,5 +79,5 @@ export function isFist(s: FingerStates): boolean {
 }
 
 export function isIndexPose(s: FingerStates): boolean {
-  return s.index && !s.middle && (s.ring ? 1 : 0) + (s.pinky ? 1 : 0) <= 1;
+  return s.index && !s.middle;
 }

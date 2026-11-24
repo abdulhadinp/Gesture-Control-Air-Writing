@@ -23,6 +23,7 @@ interface ToolbarProps {
   onToggleLandmarks: () => void;
   showCamera: boolean;
   onToggleCamera: () => void;
+  onOpenGuide: () => void;
 }
 
 const COLORS = [
@@ -51,6 +52,7 @@ export default function Toolbar({
   onToggleLandmarks,
   showCamera,
   onToggleCamera,
+  onOpenGuide,
 }: ToolbarProps) {
   return (
     <div className="toolbar">
@@ -60,7 +62,7 @@ export default function Toolbar({
         <button
           className={`tb-btn ${state.tool === "pen" ? "active" : ""}`}
           onClick={() => onChange({ tool: "pen" })}
-          title="Pen (gesture: ☝️ index finger)"
+          title="Pen (☝️ point index finger)"
         >
           <span className="tb-icon">✏️</span>
           <span className="tb-label">PEN</span>
@@ -68,7 +70,7 @@ export default function Toolbar({
         <button
           className={`tb-btn ${state.tool === "eraser" ? "active-purple" : ""}`}
           onClick={() => onChange({ tool: "eraser" })}
-          title="Eraser (gesture: ✌️ two fingers)"
+          title="Eraser (✌️ two fingers)"
         >
           <span className="tb-icon">🧹</span>
           <span className="tb-label">ERASE</span>
@@ -77,7 +79,7 @@ export default function Toolbar({
 
       <div className="toolbar-divider" />
 
-      {/* ── Colors ── */}
+      {/* ── Colours ── */}
       <span className="toolbar-label">Colour</span>
       <div className="toolbar-section">
         {COLORS.map((c) => (
@@ -209,6 +211,21 @@ export default function Toolbar({
         >
           <span className="tb-icon">📷</span>
           <span className="tb-label">CAM</span>
+        </button>
+      </div>
+
+      <div className="toolbar-divider" />
+
+      {/* ── Guide / Help Button ── */}
+      <span className="toolbar-label">Help</span>
+      <div className="toolbar-section">
+        <button
+          className="tb-btn active-purple"
+          onClick={onOpenGuide}
+          title="Open Gesture Guide (Air-clickable!)"
+        >
+          <span className="tb-icon">❓</span>
+          <span className="tb-label">GUIDE</span>
         </button>
       </div>
     </div>

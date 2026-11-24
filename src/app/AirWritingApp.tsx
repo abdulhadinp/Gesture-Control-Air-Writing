@@ -4,6 +4,7 @@ import { useState, useCallback } from "react";
 import PermissionScreen from "@/components/PermissionScreen";
 import Toolbar, { type AppState } from "@/components/Toolbar";
 import GestureHUD from "@/components/GestureHUD";
+import GestureGuideModal from "@/components/GestureGuideModal";
 import { useAirWriting } from "@/hooks/useAirWriting";
 
 export default function AirWritingApp() {
@@ -12,6 +13,7 @@ export default function AirWritingApp() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [showCamera, setShowCamera] = useState(true);
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
 
   // ── Tool state ────────────────────────────────────────────
   const [toolState, setToolState] = useState<AppState>({
@@ -105,6 +107,7 @@ export default function AirWritingApp() {
           onToggleLandmarks={() => setShowLandmarks((v) => !v)}
           showCamera={showCamera}
           onToggleCamera={() => setShowCamera((v) => !v)}
+          onOpenGuide={() => setIsGuideOpen(true)}
         />
 
         {/* ── Canvas Layer Area ── */}
@@ -124,7 +127,7 @@ export default function AirWritingApp() {
           {/* Layer 3: Hand skeleton tracking overlay */}
           <canvas ref={controls.landmarkCanvasRef} id="landmark-canvas" />
 
-          {/* Layer 4: HUD indicators */}
+          {/* Layer 4: HUD indicators with Air Click Dwell Timer */}
           <GestureHUD
             gesture={hwState.gesture}
             fps={hwState.fps}
@@ -135,9 +138,17 @@ export default function AirWritingApp() {
             color={toolState.color}
             brushSize={toolState.brushSize}
             eraserSize={toolState.eraserSize}
+            dwellProgress={hwState.dwellProgress}
+            isHoveringUI={hwState.isHoveringUI}
           />
         </div>
       </div>
+
+      {/* ── Interactive Gesture Guide Modal (Air-clickable!) ── */}
+      <GestureGuideModal
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
+      />
 
       {/* ── Permission / Welcome Modal ── */}
       {!started && (

@@ -73,6 +73,8 @@ interface GestureHUDProps {
   color: string;
   brushSize: number;
   eraserSize: number;
+  dwellProgress?: number; // 0 to 1
+  isHoveringUI?: boolean;
 }
 
 export default function GestureHUD({
@@ -81,10 +83,11 @@ export default function GestureHUD({
   zoom,
   toast,
   cursor,
-  tool,
   color,
   brushSize,
   eraserSize,
+  dwellProgress = 0,
+  isHoveringUI = false,
 }: GestureHUDProps) {
   const style = GESTURE_STYLES[gesture] ?? GESTURE_STYLES[Gesture.IDLE];
 
@@ -92,21 +95,28 @@ export default function GestureHUD({
   const cursorSize =
     gesture === Gesture.ERASE
       ? eraserSize
+      : isHoveringUI
+      ? 32
       : gesture === Gesture.DRAW
       ? brushSize + 10
       : 24;
-  const cursorColor =
-    gesture === Gesture.DRAW
-      ? color
-      : gesture === Gesture.ERASE
-      ? "rgba(168,85,247,0.8)"
-      : gesture === Gesture.PAN
-      ? "rgba(245,158,11,0.8)"
-      : "rgba(255,255,255,0.4)";
+
+  const cursorColor = isHoveringUI
+    ? "#38bdf8"
+    : gesture === Gesture.DRAW
+    ? color
+    : gesture === Gesture.ERASE
+    ? "rgba(168,85,247,0.8)"
+    : gesture === Gesture.PAN
+    ? "rgba(245,158,11,0.8)"
+    : "rgba(255,255,255,0.4)";
+
+  const R = 24;
+  const circumference = 2 * Math.PI * R;
 
   return (
     <div className="hud">
-      {/* Cursor ring */}
+      {/* ── Cursor Ring ── */}
       {cursor && (
         <div
           className="cursor-ring"
@@ -117,27 +127,85 @@ export default function GestureHUD({
             height: cursorSize,
             border: `2.5px solid ${cursorColor}`,
             background:
-              gesture === Gesture.DRAW ? `${color}33` : "transparent",
-            boxShadow:
-              gesture === Gesture.DRAW
-                ? `0 0 12px ${color}88`
-                : gesture === Gesture.ERASE
-                ? "0 0 12px rgba(168,85,247,0.6)"
-                : "none",
+              gesture === Gesture.DRAW && !isHoveringUI
+                ? `${color}33`
+                : isHoveringUI
+                ? "rgba(56, 189, 248, 0.2)"
+                : "transparent",
+            boxShadow: isHoveringUI
+              ? "0 0 16px rgba(56, 189, 248, 0.8)"
+              : gesture === Gesture.DRAW
+              ? `0 0 12px ${color}88`
+              : gesture === Gesture.ERASE
+              ? "0 0 12px rgba(168,85,247,0.6)"
+              : "none",
           }}
         />
       )}
 
-      {/* Gesture badge */}
+      {/* ── Circular Dwell Progress Arc (Air Click timer) ── */}
+      {cursor && dwellProgress > 0 && (
+        <svg
+          style={{
+            position: "absolute",
+            left: cursor.x - 30,
+            top: cursor.y - 30,
+            width: 60,
+            height: 60,
+            pointerEvents: "none",
+            transform: "rotate(-90deg)",
+            zIndex: 40,
+          }}
+        >
+          {/* Background guide ring */}
+          <circle
+            cx="30"
+            cy="30"
+            r={R}
+            fill="rgba(10, 10, 20, 0.6)"
+            stroke="rgba(255, 255, 255, 0.2)"
+            strokeWidth="4"
+          />
+          {/* Active progress ring */}
+          <circle
+            cx="30"
+            cy="30"
+            r={R}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={circumference * (1 - dwellProgress)}
+            style={{
+              transition: "stroke-dashoffset 0.04s linear",
+              filter: "drop-shadow(0 0 6px #38bdf8)",
+            }}
+          />
+        </svg>
+      )}
+
+      {/* ── Gesture Badge at bottom ── */}
       <div
         className="gesture-badge"
-        style={{ color: style.color, borderColor: style.border }}
+        style={{
+          color: isHoveringUI ? "#38bdf8" : style.color,
+          borderColor: isHoveringUI ? "rgba(56, 189, 248, 0.5)" : style.border,
+        }}
       >
-        <span style={{ fontSize: 18 }}>{style.icon}</span>
-        <span>{style.label}</span>
+        <span style={{ fontSize: 18 }}>
+          {isHoveringUI ? (dwellProgress > 0 ? "⏱️" : "👆") : style.icon}
+        </span>
+        <span>
+          {isHoveringUI
+            ? dwellProgress > 0
+              ? `AIR CLICK ${Math.round(dwellProgress * 100)}%`
+              : "HOVER BUTTON"
+            : style.label}
+        </span>
       </div>
 
-      {/* FPS */}
+      {/* ── FPS Counter ── */}
       <div
         className="fps-counter"
         style={{
@@ -147,12 +215,12 @@ export default function GestureHUD({
         FPS {Math.round(fps)}
       </div>
 
-      {/* Zoom indicator */}
+      {/* ── Zoom Indicator ── */}
       {Math.abs(zoom - 1.0) > 0.01 && (
         <div className="zoom-badge">🔍 {zoom.toFixed(2)}×</div>
       )}
 
-      {/* Toast notification */}
+      {/* ── Toast Notification ── */}
       {toast && <div className="toast">✦ {toast}</div>}
     </div>
   );

@@ -1,7 +1,7 @@
 /**
  * useAirWriting.ts
  * ----------------
- * Real-time gesture whiteboard orchestration hook:
+ * Real-time gesture whiteboard orchestration hook with Air Dwell-Click:
  * MediaPipe Hands → GestureController → DrawingCanvas.
  */
 "use client";
@@ -18,11 +18,13 @@ import {
 } from "@/lib/gestureController";
 import { buildHandInfos, drawLandmarks, type HandInfo } from "@/lib/handTracker";
 
-const CURSOR_ALPHA_SLOW = 0.22;
-const CURSOR_ALPHA_FAST = 0.75;
-const CURSOR_FAST_PX = 32;
+const CURSOR_ALPHA_SLOW = 0.28;
+const CURSOR_ALPHA_FAST = 0.82;
+const CURSOR_FAST_PX = 28;
 const CLEAR_COOLDOWN_MS = 2500;
 const DUAL_UNDO_COOLDOWN_MS = 1000;
+const DWELL_TIME_MS = 900; // 0.9 second dwell to click
+const TOOLBAR_HEIGHT = 72;
 
 function smoothCursor(
   ema: { x: number; y: number } | null,
@@ -45,6 +47,8 @@ export interface AirWritingState {
   cursor: { x: number; y: number } | null;
   toast: string | null;
   cameraReady: boolean;
+  dwellProgress: number;
+  isHoveringUI: boolean;
 }
 
 export interface AirWritingControls {
@@ -114,6 +118,11 @@ export function useAirWriting(
   const fpsBuf = useRef<number[]>([]);
   const lastT = useRef(performance.now());
 
+  // ── Air Dwell Click state ─────────────────────────────────
+  const dwellTarget = useRef<HTMLButtonElement | null>(null);
+  const dwellStart = useRef<number | null>(null);
+  const dwellCooldownUntil = useRef<number>(0);
+
   // ── Reactive state ────────────────────────────────────────
   const [gesture, setGesture] = useState<string>(Gesture.IDLE);
   const [fps, setFps] = useState(0);
@@ -121,6 +130,8 @@ export function useAirWriting(
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
+  const [dwellProgress, setDwellProgress] = useState<number>(0);
+  const [isHoveringUI, setIsHoveringUI] = useState<boolean>(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const notify = useCallback((msg: string, duration = 2000) => {
@@ -133,7 +144,7 @@ export function useAirWriting(
   const syncCanvasSize = useCallback(() => {
     const area = document.querySelector(".canvas-area") as HTMLElement;
     const w = area?.clientWidth || window.innerWidth;
-    const h = area?.clientHeight || window.innerHeight - 72;
+    const h = area?.clientHeight || window.innerHeight - TOOLBAR_HEIGHT;
     if (w <= 0 || h <= 0) return;
 
     if (drawCanvasRef.current && (drawCanvasRef.current.width !== w || drawCanvasRef.current.height !== h)) {
@@ -322,7 +333,7 @@ export function useAirWriting(
 
       const area = drawCanvas.parentElement;
       const fw = area?.clientWidth || drawCanvas.width || window.innerWidth;
-      const fh = area?.clientHeight || drawCanvas.height || window.innerHeight - 72;
+      const fh = area?.clientHeight || drawCanvas.height || window.innerHeight - TOOLBAR_HEIGHT;
 
       // Auto-heal canvas resolution
       if (drawCanvas.width !== fw || drawCanvas.height !== fh) {
@@ -360,7 +371,6 @@ export function useAirWriting(
       const rawLandmarks = (results.multiHandLandmarks ?? []) as { x: number; y: number; z: number }[][];
       const rawHandedness = (results.multiHandedness ?? []) as { label: string }[];
 
-      // buildHandInfos mirrors landmarks horizontally upfront so all coordinates match screen space
       const infos = buildHandInfos(rawLandmarks, rawHandedness, fw, fh);
 
       // ── Draw hand skeleton ────────────────────────────────
@@ -391,6 +401,8 @@ export function useAirWriting(
         strokeActive.current = false;
         eraseActive.current = false;
         panPrev.current = null;
+        setDwellProgress(0);
+        setIsHoveringUI(false);
         return;
       }
 
@@ -403,7 +415,6 @@ export function useAirWriting(
         primary = infos.reduce((a, b) => (a.center.x > b.center.x ? a : b));
       }
 
-      // If mouse drawing is active, let mouse control
       if (mouseDrawing.current) return;
 
       if (!primary || !primary.indexTip) {
@@ -415,6 +426,10 @@ export function useAirWriting(
         setGesture(Gesture.IDLE);
         setCursor(null);
         cursorEma.current = null;
+        setDwellProgress(0);
+        setIsHoveringUI(false);
+        dwellTarget.current = null;
+        dwellStart.current = null;
         return;
       }
 
@@ -422,6 +437,45 @@ export function useAirWriting(
       const rawTip = primary.indexTip;
       const smoothed = smoothCursor(cursorEma.current, rawTip);
       cursorEma.current = smoothed;
+
+      // Screen/window coordinates (smoothed.y is inside canvas-area, add toolbar height for absolute screen Y)
+      const screenX = smoothed.x;
+      const screenY = smoothed.y + TOOLBAR_HEIGHT;
+
+      // Check if cursor is hovering over any interactive button or toolbar
+      const elUnderPoint = document.elementFromPoint(screenX, screenY);
+      const targetBtn = elUnderPoint?.closest("button") as HTMLButtonElement | null;
+      const hoveringToolbar = screenY <= TOOLBAR_HEIGHT + 10;
+      const hoveringUI = Boolean(targetBtn || hoveringToolbar);
+      setIsHoveringUI(hoveringUI);
+
+      // ── Air Dwell Click Logic ──────────────────────────────
+      if (targetBtn && now > dwellCooldownUntil.current) {
+        if (dwellTarget.current !== targetBtn) {
+          dwellTarget.current = targetBtn;
+          dwellStart.current = now;
+          setDwellProgress(0);
+        } else if (dwellStart.current !== null) {
+          const elapsed = now - dwellStart.current;
+          const prog = Math.min(1, elapsed / DWELL_TIME_MS);
+          setDwellProgress(prog);
+
+          if (prog >= 1) {
+            // Trigger Air Click!
+            targetBtn.click();
+            dwellCooldownUntil.current = now + 1200; // prevent immediate double-click
+            dwellStart.current = null;
+            dwellTarget.current = null;
+            setDwellProgress(0);
+            if (navigator.vibrate) navigator.vibrate(50);
+            notify("Air Clicked!");
+          }
+        }
+      } else {
+        dwellTarget.current = null;
+        dwellStart.current = null;
+        setDwellProgress(0);
+      }
 
       // ── Gesture classification ────────────────────────────
       const g = gestureCtrlRef.current.update(primary.states);
@@ -433,6 +487,15 @@ export function useAirWriting(
 
       const cx = smoothed.x;
       const cy = smoothed.y;
+
+      // If hovering over buttons or toolbar, do NOT draw
+      if (hoveringUI) {
+        if (strokeActive.current) engine.endStroke();
+        strokeActive.current = false;
+        eraseActive.current = false;
+        panPrev.current = null;
+        return;
+      }
 
       switch (g) {
         case Gesture.DRAW: {
@@ -553,11 +616,12 @@ export function useAirWriting(
       locateFile: (file: string) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
     });
 
+    // modelComplexity: 0 -> ultra-fast, zero dropped frames, ideal for mobile & laptop web
     hands.setOptions({
       maxNumHands: 2,
-      modelComplexity: 1,
-      minDetectionConfidence: 0.70,
-      minTrackingConfidence: 0.60,
+      modelComplexity: 0,
+      minDetectionConfidence: 0.68,
+      minTrackingConfidence: 0.58,
     });
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -584,7 +648,16 @@ export function useAirWriting(
   }, []);
 
   return [
-    { gesture, fps, zoom, cursor, toast, cameraReady },
+    {
+      gesture,
+      fps,
+      zoom,
+      cursor,
+      toast,
+      cameraReady,
+      dwellProgress,
+      isHoveringUI,
+    },
     {
       videoRef,
       drawCanvasRef,
