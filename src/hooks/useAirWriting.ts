@@ -1,13 +1,8 @@
 /**
  * useAirWriting.ts
  * ----------------
- * Main hook — wires MediaPipe → GestureController → DrawingCanvas.
- *
- * Key coordinate rules (all fixed vs v1):
- *  • Landmark x coords are MIRRORED inside handTracker.ts — no extra flip here
- *  • cursorY passed to gesture controller is in canvas-area space (0 = top of canvas area)
- *  • Drawing happens at (cx, cy) = (smoothed.x, smoothed.y) — NO toolbar offset
- *  • Camera feed is drawn mirrored and shown as background at ~70% opacity
+ * Real-time gesture whiteboard orchestration hook:
+ * MediaPipe Hands → GestureController → DrawingCanvas.
  */
 "use client";
 
@@ -23,11 +18,10 @@ import {
 } from "@/lib/gestureController";
 import { buildHandInfos, drawLandmarks, type HandInfo } from "@/lib/handTracker";
 
-// ── Tuning ────────────────────────────────────────────────────
-const CURSOR_ALPHA_SLOW   = 0.2;
-const CURSOR_ALPHA_FAST   = 0.72;
-const CURSOR_FAST_PX      = 35;
-const CLEAR_COOLDOWN_MS   = 2500;
+const CURSOR_ALPHA_SLOW = 0.22;
+const CURSOR_ALPHA_FAST = 0.75;
+const CURSOR_FAST_PX = 32;
+const CLEAR_COOLDOWN_MS = 2500;
 const DUAL_UNDO_COOLDOWN_MS = 1000;
 
 function smoothCursor(
@@ -74,55 +68,58 @@ export interface AirWritingControls {
   colorRef: React.MutableRefObject<string>;
   brushSizeRef: React.MutableRefObject<number>;
   eraserSizeRef: React.MutableRefObject<number>;
+  onCanvasPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onCanvasPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onCanvasPointerUp: () => void;
 }
 
 export function useAirWriting(
   showLandmarks: boolean,
   showCamera: boolean
 ): [AirWritingState, AirWritingControls] {
-
   // ── Canvas / video refs ───────────────────────────────────
-  const videoRef        = useRef<HTMLVideoElement>(null);
-  const drawCanvasRef   = useRef<HTMLCanvasElement>(null);
-  const camCanvasRef    = useRef<HTMLCanvasElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const drawCanvasRef = useRef<HTMLCanvasElement>(null);
+  const camCanvasRef = useRef<HTMLCanvasElement>(null);
   const landmarkCanvasRef = useRef<HTMLCanvasElement>(null);
 
   // ── Engine refs ───────────────────────────────────────────
-  const engineRef      = useRef<DrawingCanvas | null>(null);
+  const engineRef = useRef<DrawingCanvas | null>(null);
   const gestureCtrlRef = useRef<GestureController>(new GestureController());
-  const handsRef       = useRef<unknown>(null);
-  const streamRef      = useRef<MediaStream | null>(null);
+  const handsRef = useRef<unknown>(null);
+  const streamRef = useRef<MediaStream | null>(null);
 
-  // ── Settings refs (avoid stale closures in onResults) ─────
-  const toolRef      = useRef<"pen" | "eraser">("pen");
-  const colorRef     = useRef("#ffffff");
+  // ── Tool settings refs ────────────────────────────────────
+  const toolRef = useRef<"pen" | "eraser">("pen");
+  const colorRef = useRef("#ffffff");
   const brushSizeRef = useRef(8);
   const eraserSizeRef = useRef(40);
 
-  // ── Visible props as refs (so onResults always reads latest) ─
+  // ── View toggles ──────────────────────────────────────────
   const showLandmarksRef = useRef(showLandmarks);
-  const showCameraRef    = useRef(showCamera);
+  const showCameraRef = useRef(showCamera);
   showLandmarksRef.current = showLandmarks;
-  showCameraRef.current    = showCamera;
+  showCameraRef.current = showCamera;
 
-  // ── Per-frame mutable state (not reactive) ────────────────
-  const cursorEma      = useRef<{ x: number; y: number } | null>(null);
-  const strokeActive   = useRef(false);
-  const eraseActive    = useRef(false);
-  const panPrev        = useRef<{ x: number; y: number } | null>(null);
-  const lastClear      = useRef(0);
-  const lastDualUndo   = useRef(0);
-  const dualZoomPrevDist   = useRef<number | null>(null);
-  const dualPanPrevCenter  = useRef<{ x: number; y: number } | null>(null);
-  const fpsBuf         = useRef<number[]>([]);
-  const lastT          = useRef(performance.now());
+  // ── Per-frame state ───────────────────────────────────────
+  const cursorEma = useRef<{ x: number; y: number } | null>(null);
+  const strokeActive = useRef(false);
+  const eraseActive = useRef(false);
+  const panPrev = useRef<{ x: number; y: number } | null>(null);
+  const mouseDrawing = useRef(false);
+  const lastClear = useRef(0);
+  const lastDualUndo = useRef(0);
+  const dualZoomPrevDist = useRef<number | null>(null);
+  const dualPanPrevCenter = useRef<{ x: number; y: number } | null>(null);
+  const fpsBuf = useRef<number[]>([]);
+  const lastT = useRef(performance.now());
 
   // ── Reactive state ────────────────────────────────────────
-  const [gesture, setGesture]       = useState<string>(Gesture.IDLE);
-  const [fps, setFps]               = useState(0);
-  const [zoom, setZoom]             = useState(1.0);
-  const [cursor, setCursor]         = useState<{ x: number; y: number } | null>(null);
-  const [toast, setToast]           = useState<string | null>(null);
+  const [gesture, setGesture] = useState<string>(Gesture.IDLE);
+  const [fps, setFps] = useState(0);
+  const [zoom, setZoom] = useState(1.0);
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -132,13 +129,46 @@ export function useAirWriting(
     toastTimerRef.current = setTimeout(() => setToast(null), duration);
   }, []);
 
-  // ── Tool setters ──────────────────────────────────────────
-  const setTool      = useCallback((t: "pen" | "eraser") => { toolRef.current = t; }, []);
-  const setColor     = useCallback((c: string)  => { colorRef.current = c; }, []);
-  const setBrushSize = useCallback((s: number)  => { brushSizeRef.current = s; }, []);
-  const setEraserSize= useCallback((s: number)  => { eraserSizeRef.current = s; }, []);
+  // ── Synchronize canvas resolution ─────────────────────────
+  const syncCanvasSize = useCallback(() => {
+    const area = document.querySelector(".canvas-area") as HTMLElement;
+    const w = area?.clientWidth || window.innerWidth;
+    const h = area?.clientHeight || window.innerHeight - 72;
+    if (w <= 0 || h <= 0) return;
 
-  // ── Actions ───────────────────────────────────────────────
+    if (drawCanvasRef.current && (drawCanvasRef.current.width !== w || drawCanvasRef.current.height !== h)) {
+      drawCanvasRef.current.width = w;
+      drawCanvasRef.current.height = h;
+    }
+    if (camCanvasRef.current && (camCanvasRef.current.width !== w || camCanvasRef.current.height !== h)) {
+      camCanvasRef.current.width = w;
+      camCanvasRef.current.height = h;
+    }
+    if (landmarkCanvasRef.current && (landmarkCanvasRef.current.width !== w || landmarkCanvasRef.current.height !== h)) {
+      landmarkCanvasRef.current.width = w;
+      landmarkCanvasRef.current.height = h;
+    }
+
+    if (!engineRef.current && drawCanvasRef.current) {
+      engineRef.current = new DrawingCanvas(drawCanvasRef.current);
+    } else if (engineRef.current) {
+      engineRef.current.resize(w, h);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncCanvasSize();
+    window.addEventListener("resize", syncCanvasSize);
+    return () => window.removeEventListener("resize", syncCanvasSize);
+  }, [syncCanvasSize]);
+
+  // ── Tool setters ──────────────────────────────────────────
+  const setTool = useCallback((t: "pen" | "eraser") => { toolRef.current = t; }, []);
+  const setColor = useCallback((c: string) => { colorRef.current = c; }, []);
+  const setBrushSize = useCallback((s: number) => { brushSizeRef.current = s; }, []);
+  const setEraserSize = useCallback((s: number) => { eraserSizeRef.current = s; }, []);
+
+  // ── User actions ──────────────────────────────────────────
   const clear = useCallback(() => {
     engineRef.current?.clear();
     notify("Canvas cleared!");
@@ -161,12 +191,18 @@ export function useAirWriting(
 
   const zoomIn = useCallback(() => {
     const changed = engineRef.current?.zoomBy(0.15);
-    if (changed) { setZoom(engineRef.current!.zoom); notify(`Zoom: ${engineRef.current!.zoom.toFixed(2)}×`, 1200); }
+    if (changed) {
+      setZoom(engineRef.current!.zoom);
+      notify(`Zoom: ${engineRef.current!.zoom.toFixed(2)}×`, 1200);
+    }
   }, [notify]);
 
   const zoomOut = useCallback(() => {
     const changed = engineRef.current?.zoomBy(-0.15);
-    if (changed) { setZoom(engineRef.current!.zoom); notify(`Zoom: ${engineRef.current!.zoom.toFixed(2)}×`, 1200); }
+    if (changed) {
+      setZoom(engineRef.current!.zoom);
+      notify(`Zoom: ${engineRef.current!.zoom.toFixed(2)}×`, 1200);
+    }
   }, [notify]);
 
   const resetView = useCallback(() => {
@@ -194,18 +230,18 @@ export function useAirWriting(
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, clear, save, zoomIn, zoomOut, resetView]);
 
-  // ── Two-hand gesture handler ──────────────────────────────
+  // ── Two-hand gestures ─────────────────────────────────────
   const handleDualHand = useCallback(
     (infos: HandInfo[]): string | null => {
       if (infos.length < 2) {
-        dualZoomPrevDist.current  = null;
+        dualZoomPrevDist.current = null;
         dualPanPrevCenter.current = null;
         return null;
       }
       const [h1, h2] = [...infos].sort((a, b) => a.center.x - b.center.x);
       const s1 = h1.states, s2 = h2.states;
 
-      // Both open palms → clear
+      // Both open palms → Clear
       if (isOpenPalm(s1) && isOpenPalm(s2)) {
         const now = Date.now();
         if (now - lastClear.current > CLEAR_COOLDOWN_MS) {
@@ -218,7 +254,7 @@ export function useAirWriting(
         return "2H CLEAR";
       }
 
-      // Both fists → undo
+      // Both fists → Undo
       const now = Date.now();
       if (isFist(s1) && isFist(s2)) {
         if (now - lastDualUndo.current > DUAL_UNDO_COOLDOWN_MS) {
@@ -231,7 +267,7 @@ export function useAirWriting(
         return "2H UNDO";
       }
 
-      // Both index-pose → zoom
+      // Both pointing index → Zoom
       if (isIndexPose(s1) && isIndexPose(s2) && h1.indexTip && h2.indexTip) {
         const dist = Math.hypot(h1.indexTip.x - h2.indexTip.x, h1.indexTip.y - h2.indexTip.y);
         if (dualZoomPrevDist.current !== null) {
@@ -251,7 +287,7 @@ export function useAirWriting(
       }
       dualZoomPrevDist.current = null;
 
-      // Both four-fingers → pan
+      // Both four-fingers → Pan
       if (isFourFingers(s1) && isFourFingers(s2)) {
         const center = {
           x: (h1.center.x + h2.center.x) / 2,
@@ -272,7 +308,7 @@ export function useAirWriting(
     [notify]
   );
 
-  // ── onResults (stable ref pattern so MediaPipe always calls latest) ─
+  // ── MediaPipe onResults callback ──────────────────────────
   const onResultsImpl = useCallback(
     (results: {
       multiHandLandmarks?: unknown[][];
@@ -280,37 +316,54 @@ export function useAirWriting(
       image?: HTMLVideoElement;
     }) => {
       const drawCanvas = drawCanvasRef.current;
-      const camCanvas  = camCanvasRef.current;
-      const lmCanvas   = landmarkCanvasRef.current;
+      const camCanvas = camCanvasRef.current;
+      const lmCanvas = landmarkCanvasRef.current;
       if (!drawCanvas) return;
 
-      const fw = drawCanvas.width;
-      const fh = drawCanvas.height;
+      const area = drawCanvas.parentElement;
+      const fw = area?.clientWidth || drawCanvas.width || window.innerWidth;
+      const fh = area?.clientHeight || drawCanvas.height || window.innerHeight - 72;
 
-      // ── Draw camera feed as background ──────────────────
-      if (camCanvas) {
+      // Auto-heal canvas resolution
+      if (drawCanvas.width !== fw || drawCanvas.height !== fh) {
+        drawCanvas.width = fw;
+        drawCanvas.height = fh;
+        if (camCanvas) { camCanvas.width = fw; camCanvas.height = fh; }
+        if (lmCanvas) { lmCanvas.width = fw; lmCanvas.height = fh; }
+        if (engineRef.current) {
+          engineRef.current.resize(fw, fh);
+        } else {
+          engineRef.current = new DrawingCanvas(drawCanvas);
+        }
+      }
+
+      if (!engineRef.current) {
+        engineRef.current = new DrawingCanvas(drawCanvas);
+      }
+
+      // ── Draw live camera feed (100% full opacity, perfectly mirrored) ──
+      if (camCanvas && results.image) {
         const camCtx = camCanvas.getContext("2d");
         if (camCtx) {
           camCtx.clearRect(0, 0, fw, fh);
-          if (showCameraRef.current && results.image) {
+          if (showCameraRef.current) {
             camCtx.save();
-            // Mirror: translate to right edge, scale x by -1
             camCtx.translate(fw, 0);
             camCtx.scale(-1, 1);
-            camCtx.globalAlpha = 0.72;
+            camCtx.globalAlpha = 1.0;
             camCtx.drawImage(results.image as HTMLVideoElement, 0, 0, fw, fh);
             camCtx.restore();
           }
         }
       }
 
-      const rawLandmarks  = (results.multiHandLandmarks ?? []) as { x: number; y: number; z: number }[][];
+      const rawLandmarks = (results.multiHandLandmarks ?? []) as { x: number; y: number; z: number }[][];
       const rawHandedness = (results.multiHandedness ?? []) as { label: string }[];
 
-      // buildHandInfos already applies mirroring internally
+      // buildHandInfos mirrors landmarks horizontally upfront so all coordinates match screen space
       const infos = buildHandInfos(rawLandmarks, rawHandedness, fw, fh);
 
-      // ── Draw hand skeleton ───────────────────────────────
+      // ── Draw hand skeleton ────────────────────────────────
       if (lmCanvas) {
         const lmCtx = lmCanvas.getContext("2d");
         if (lmCtx) {
@@ -322,25 +375,26 @@ export function useAirWriting(
         }
       }
 
-      // ── FPS ─────────────────────────────────────────────
+      // ── Live FPS counter ──────────────────────────────────
       const now = performance.now();
-      const dt  = now - lastT.current;
+      const dt = now - lastT.current;
       lastT.current = now;
       if (dt > 0) fpsBuf.current.push(1000 / dt);
       if (fpsBuf.current.length > 30) fpsBuf.current.shift();
       setFps(fpsBuf.current.reduce((a, b) => a + b, 0) / (fpsBuf.current.length || 1));
 
-      // ── Two-hand gestures ────────────────────────────────
+      // ── Check two-hand gestures first ─────────────────────
       const dualStatus = handleDualHand(infos);
       if (dualStatus) {
         setGesture(dualStatus);
-        strokeActive.current  = false;
-        eraseActive.current   = false;
-        panPrev.current       = null;
+        if (strokeActive.current) engineRef.current?.endStroke();
+        strokeActive.current = false;
+        eraseActive.current = false;
+        panPrev.current = null;
         return;
       }
 
-      // ── Pick primary hand (prefer right, else rightmost) ─
+      // ── Pick primary hand (prefer right hand, or rightmost on screen) ──
       let primary: HandInfo | null = null;
       for (const h of infos) {
         if (h.label.toLowerCase() === "right") { primary = h; break; }
@@ -349,33 +403,34 @@ export function useAirWriting(
         primary = infos.reduce((a, b) => (a.center.x > b.center.x ? a : b));
       }
 
+      // If mouse drawing is active, let mouse control
+      if (mouseDrawing.current) return;
+
       if (!primary || !primary.indexTip) {
+        if (strokeActive.current) engineRef.current?.endStroke();
         strokeActive.current = false;
-        eraseActive.current  = false;
-        panPrev.current      = null;
-        gestureCtrlRef.current.update(null, null);
+        eraseActive.current = false;
+        panPrev.current = null;
+        gestureCtrlRef.current.update(null);
         setGesture(Gesture.IDLE);
         setCursor(null);
         cursorEma.current = null;
         return;
       }
 
-      // ── Smooth cursor ────────────────────────────────────
-      // primary.indexTip is ALREADY MIRRORED (from handTracker.ts)
-      // No extra flip needed here
-      const rawTip = primary.indexTip; // { x: mirrored_px, y: canvas_px }
+      // ── Smooth cursor position ────────────────────────────
+      const rawTip = primary.indexTip;
       const smoothed = smoothCursor(cursorEma.current, rawTip);
       cursorEma.current = smoothed;
 
-      // cursorY in canvas-area space (0 = top of canvas area)
-      const g = gestureCtrlRef.current.update(primary.states, smoothed.y);
+      // ── Gesture classification ────────────────────────────
+      const g = gestureCtrlRef.current.update(primary.states);
       setGesture(g);
       setCursor({ x: smoothed.x, y: smoothed.y });
 
       const engine = engineRef.current;
       if (!engine) return;
 
-      // cx, cy are CANVAS-AREA coordinates (no toolbar offset needed)
       const cx = smoothed.x;
       const cy = smoothed.y;
 
@@ -396,17 +451,15 @@ export function useAirWriting(
             engine.continueStroke(cx, cy);
           }
           eraseActive.current = false;
-          panPrev.current     = null;
+          panPrev.current = null;
           break;
         }
 
         case Gesture.ERASE: {
-          if (!eraseActive.current) {
-            if (strokeActive.current) engine.endStroke();
-            strokeActive.current = false;
-            eraseActive.current  = true;
-          }
+          if (strokeActive.current) engine.endStroke();
+          strokeActive.current = false;
           engine.erase(cx, cy, eraserSizeRef.current);
+          eraseActive.current = true;
           panPrev.current = null;
           break;
         }
@@ -420,15 +473,15 @@ export function useAirWriting(
           }
           if (strokeActive.current) engine.endStroke();
           strokeActive.current = false;
-          eraseActive.current  = false;
-          panPrev.current      = null;
+          eraseActive.current = false;
+          panPrev.current = null;
           break;
         }
 
         case Gesture.PAN: {
           if (strokeActive.current) engine.endStroke();
           strokeActive.current = false;
-          eraseActive.current  = false;
+          eraseActive.current = false;
           if (panPrev.current) {
             engine.pan(cx - panPrev.current.x, cy - panPrev.current.y);
           }
@@ -439,87 +492,91 @@ export function useAirWriting(
         default: {
           if (strokeActive.current) engine.endStroke();
           strokeActive.current = false;
-          eraseActive.current  = false;
-          panPrev.current      = null;
+          eraseActive.current = false;
+          panPrev.current = null;
         }
       }
     },
     [handleDualHand, notify]
   );
 
-  // Stable ref so MediaPipe always calls the latest version
   const onResultsRef = useRef(onResultsImpl);
   onResultsRef.current = onResultsImpl;
 
-  // ── Camera + MediaPipe init ───────────────────────────────
-  const initEngine = useCallback(() => {
-    const canvas = drawCanvasRef.current;
-    if (!canvas) return;
-    if (!engineRef.current) {
-      engineRef.current = new DrawingCanvas(canvas);
+  // ── Pointer / mouse fallback ──────────────────────────────
+  const onCanvasPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    mouseDrawing.current = true;
+    if (toolRef.current === "eraser") {
+      engineRef.current?.erase(x, y, eraserSizeRef.current);
     } else {
-      engineRef.current.resize(canvas.width, canvas.height);
+      engineRef.current?.beginStroke(x, y, {
+        color: colorRef.current,
+        brushSize: brushSizeRef.current,
+        opacity: 1.0,
+      });
     }
   }, []);
 
+  const onCanvasPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!mouseDrawing.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (toolRef.current === "eraser") {
+      engineRef.current?.erase(x, y, eraserSizeRef.current);
+    } else {
+      engineRef.current?.continueStroke(x, y);
+    }
+  }, []);
+
+  const onCanvasPointerUp = useCallback(() => {
+    if (mouseDrawing.current) {
+      engineRef.current?.endStroke();
+      mouseDrawing.current = false;
+    }
+  }, []);
+
+  // ── Camera start / stop ───────────────────────────────────
   const startCamera = useCallback(async () => {
-    // Dynamic imports — client-only
-    const mp     = await import("@mediapipe/hands");
+    syncCanvasSize();
+
+    const mp = await import("@mediapipe/hands");
     const { Camera } = await import("@mediapipe/camera_utils");
 
     const video = videoRef.current;
     if (!video) return;
 
-    // Size all canvases to fill the canvas-area div
-    const setCanvasSize = () => {
-      const area = document.querySelector(".canvas-area") as HTMLElement;
-      if (!area) return;
-      const w = area.clientWidth;
-      const h = area.clientHeight;
-      for (const ref of [drawCanvasRef, camCanvasRef, landmarkCanvasRef]) {
-        if (ref.current) {
-          ref.current.width  = w;
-          ref.current.height = h;
-        }
-      }
-      initEngine();
-    };
-    setCanvasSize();
-    window.addEventListener("resize", setCanvasSize);
-
-    // MediaPipe Hands
     const hands = new mp.Hands({
-      locateFile: (file: string) =>
-        `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+      locateFile: (file: string) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
     });
+
     hands.setOptions({
       maxNumHands: 2,
       modelComplexity: 1,
-      minDetectionConfidence: 0.72,
-      minTrackingConfidence: 0.62,
+      minDetectionConfidence: 0.70,
+      minTrackingConfidence: 0.60,
     });
-    // Use stable ref so we always call latest onResultsImpl
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     hands.onResults((res: any) => onResultsRef.current(res));
     handsRef.current = hands;
 
-    // Camera
     const camera = new Camera(video, {
       onFrame: async () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await (handsRef.current as any).send({ image: video });
+        await (handsRef.current as any)?.send({ image: video });
       },
       width: 1280,
       height: 720,
     });
+
     await camera.start();
     streamRef.current = video.srcObject as MediaStream;
     setCameraReady(true);
-
-    return () => {
-      window.removeEventListener("resize", setCanvasSize);
-    };
-  }, [initEngine]);
+  }, [syncCanvasSize]);
 
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -549,6 +606,9 @@ export function useAirWriting(
       colorRef,
       brushSizeRef,
       eraserSizeRef,
+      onCanvasPointerDown,
+      onCanvasPointerMove,
+      onCanvasPointerUp,
     },
   ];
 }

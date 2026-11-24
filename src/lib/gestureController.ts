@@ -1,7 +1,8 @@
 /**
  * gestureController.ts
  * --------------------
- * Maps finger states → Gesture enum with 7-frame majority vote.
+ * Translates finger states into high-level Gesture enums.
+ * Uses a majority-vote sliding window (7 frames) for rock-solid temporal stability.
  */
 
 export enum Gesture {
@@ -10,7 +11,6 @@ export enum Gesture {
   ERASE    = "ERASE",
   CLEAR    = "CLEAR",
   PAN      = "PAN",
-  UI_HOVER = "UI_HOVER",
 }
 
 export interface FingerStates {
@@ -23,40 +23,34 @@ export interface FingerStates {
 
 const GESTURE_WIN = 7;
 const MIN_VOTES   = 3;
-// cursorY is in canvas-area space (0 = top of canvas area, just below toolbar)
-// We treat the top 60px of canvas-area as the UI hover zone
-const UI_HOVER_ZONE = 60;
 
 export class GestureController {
   private history: Gesture[] = [];
   current: Gesture = Gesture.IDLE;
 
-  private classify(states: FingerStates | null, cursorY: number | null): Gesture {
+  private classify(states: FingerStates | null): Gesture {
     if (!states) return Gesture.IDLE;
     const { thumb: t, index: i, middle: m, ring: r, pinky: p } = states;
 
-    // 1. Open palm → CLEAR
+    // 1. Open palm (all 5 fingers extended) → CLEAR
     if (t && i && m && r && p) return Gesture.CLEAR;
 
-    // 2. Four fingers (no thumb) → PAN
+    // 2. Four fingers up (no thumb) → PAN
     if (!t && i && m && r && p) return Gesture.PAN;
 
-    const inUIZone = cursorY !== null && cursorY < UI_HOVER_ZONE;
+    // 3. Index + Middle fingers up → ERASE
     const auxOpen = (r ? 1 : 0) + (p ? 1 : 0);
-
-    if (inUIZone && i && auxOpen <= 1) return Gesture.UI_HOVER;
-
-    // 3. Index + Middle → ERASE
     if (i && m && auxOpen <= 1) return Gesture.ERASE;
 
-    // 4. Index only → DRAW
-    if (i && auxOpen <= 1 && !m) return Gesture.DRAW;
+    // 4. Index finger only up → DRAW
+    if (i && !m && auxOpen <= 1) return Gesture.DRAW;
 
+    // 5. Default idle
     return Gesture.IDLE;
   }
 
-  update(states: FingerStates | null, cursorY: number | null): Gesture {
-    const raw = this.classify(states, cursorY);
+  update(states: FingerStates | null): Gesture {
+    const raw = this.classify(states);
     this.history.push(raw);
     if (this.history.length > GESTURE_WIN) this.history.shift();
 
@@ -90,6 +84,5 @@ export function isFist(s: FingerStates): boolean {
 }
 
 export function isIndexPose(s: FingerStates): boolean {
-  // Index up, middle down, at most one of ring/pinky up
   return s.index && !s.middle && (s.ring ? 1 : 0) + (s.pinky ? 1 : 0) <= 1;
 }

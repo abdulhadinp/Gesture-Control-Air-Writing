@@ -10,38 +10,56 @@ const GESTURE_STYLES: Record<
   [Gesture.IDLE]: {
     label: "IDLE",
     icon: "✊",
-    color: "#6b7280",
-    border: "rgba(107,114,128,0.4)",
+    color: "#94a3b8",
+    border: "rgba(148,163,184,0.4)",
   },
   [Gesture.DRAW]: {
     label: "DRAWING",
     icon: "☝️",
     color: "#10b981",
-    border: "rgba(16,185,129,0.4)",
+    border: "rgba(16,185,129,0.5)",
   },
   [Gesture.ERASE]: {
     label: "ERASING",
     icon: "✌️",
-    color: "#6366f1",
-    border: "rgba(99,102,241,0.4)",
+    color: "#a855f7",
+    border: "rgba(168,85,247,0.5)",
   },
   [Gesture.CLEAR]: {
     label: "CLEAR!",
     icon: "🖐️",
     color: "#ef4444",
-    border: "rgba(239,68,68,0.4)",
+    border: "rgba(239,68,68,0.5)",
   },
   [Gesture.PAN]: {
     label: "PANNING",
     icon: "🤟",
     color: "#f59e0b",
-    border: "rgba(245,158,11,0.4)",
+    border: "rgba(245,158,11,0.5)",
   },
-  [Gesture.UI_HOVER]: {
-    label: "SELECTING",
-    icon: "👆",
-    color: "#44b4ff",
-    border: "rgba(68,180,255,0.4)",
+  "2H ZOOM": {
+    label: "2H ZOOM",
+    icon: "🤲",
+    color: "#38bdf8",
+    border: "rgba(56,189,248,0.5)",
+  },
+  "2H PAN": {
+    label: "2H PAN",
+    icon: "🤟🤟",
+    color: "#fbbf24",
+    border: "rgba(251,191,36,0.5)",
+  },
+  "2H CLEAR": {
+    label: "2H CLEAR!",
+    icon: "🖐️🖐️",
+    color: "#ef4444",
+    border: "rgba(239,68,68,0.5)",
+  },
+  "2H UNDO": {
+    label: "2H UNDO",
+    icon: "✊✊",
+    color: "#a855f7",
+    border: "rgba(168,85,247,0.5)",
   },
 };
 
@@ -75,21 +93,21 @@ export default function GestureHUD({
     gesture === Gesture.ERASE
       ? eraserSize
       : gesture === Gesture.DRAW
-      ? brushSize + 8
+      ? brushSize + 10
       : 24;
   const cursorColor =
     gesture === Gesture.DRAW
       ? color
       : gesture === Gesture.ERASE
-      ? "rgba(99,102,241,0.6)"
+      ? "rgba(168,85,247,0.8)"
       : gesture === Gesture.PAN
-      ? "rgba(245,158,11,0.6)"
-      : "rgba(255,255,255,0.3)";
+      ? "rgba(245,158,11,0.8)"
+      : "rgba(255,255,255,0.4)";
 
   return (
     <div className="hud">
       {/* Cursor ring */}
-      {cursor && gesture !== Gesture.IDLE && (
+      {cursor && (
         <div
           className="cursor-ring"
           style={{
@@ -97,14 +115,14 @@ export default function GestureHUD({
             top: cursor.y,
             width: cursorSize,
             height: cursorSize,
-            border: `2px solid ${cursorColor}`,
+            border: `2.5px solid ${cursorColor}`,
             background:
-              gesture === Gesture.DRAW ? `${color}22` : "transparent",
+              gesture === Gesture.DRAW ? `${color}33` : "transparent",
             boxShadow:
               gesture === Gesture.DRAW
-                ? `0 0 8px ${color}66`
+                ? `0 0 12px ${color}88`
                 : gesture === Gesture.ERASE
-                ? "0 0 8px rgba(99,102,241,0.4)"
+                ? "0 0 12px rgba(168,85,247,0.6)"
                 : "none",
           }}
         />
@@ -129,8 +147,8 @@ export default function GestureHUD({
         FPS {Math.round(fps)}
       </div>
 
-      {/* Zoom */}
-      {zoom !== 1.0 && (
+      {/* Zoom indicator */}
+      {Math.abs(zoom - 1.0) > 0.01 && (
         <div className="zoom-badge">🔍 {zoom.toFixed(2)}×</div>
       )}
 

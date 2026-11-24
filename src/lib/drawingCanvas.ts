@@ -1,9 +1,8 @@
 /**
  * drawingCanvas.ts
  * ----------------
- * Drawing engine with transparent background so the camera shows through.
- * Uses a large offscreen canvas (5000×5000) for infinite panning headroom.
- * Zoom / pan via source-rect math in render().
+ * Canvas drawing engine with pan, zoom, undo, erase, clear, and export.
+ * Rendered on transparent canvas so live camera feed shows through underneath.
  */
 
 export interface DrawOptions {
@@ -12,93 +11,147 @@ export interface DrawOptions {
   opacity: number;
 }
 
-const OFFSCREEN = 5000;   // large fixed offscreen canvas size
-const MAX_UNDO = 50;
-const MIN_ZOOM = 0.3;
-const MAX_ZOOM = 5.0;
+const MAX_UNDO = 40;
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 4.0;
 
 export class DrawingCanvas {
-  private display: HTMLCanvasElement;
+  display: HTMLCanvasElement;
   private dctx: CanvasRenderingContext2D;
 
-  // Large offscreen canvas — transparent background
   private off: HTMLCanvasElement;
   private octx: CanvasRenderingContext2D;
 
   width: number;
   height: number;
   zoom = 1.0;
-  panX = 0;   // pan in screen-pixels (how much the view has shifted)
+  panX = 0;
   panY = 0;
 
   private undoStack: ImageData[] = [];
   private strokeActive = false;
   private lastPoint: { x: number; y: number } | null = null;
+  private currentOpts: DrawOptions = { color: "#ffffff", brushSize: 8, opacity: 1.0 };
 
   constructor(canvas: HTMLCanvasElement) {
     this.display = canvas;
-    this.width = canvas.width;
-    this.height = canvas.height;
+    this.width = canvas.width || 1280;
+    this.height = canvas.height || 720;
     this.dctx = canvas.getContext("2d")!;
 
     this.off = document.createElement("canvas");
-    this.off.width = OFFSCREEN;
-    this.off.height = OFFSCREEN;
+    this.off.width = this.width;
+    this.off.height = this.height;
     this.octx = this.off.getContext("2d")!;
-    // Leave transparent — camera canvas shows through underneath
   }
 
   resize(w: number, h: number) {
+    if (w <= 0 || h <= 0) return;
+    if (this.width === w && this.height === h) return;
+
+    // Preserve existing drawing content when resizing
+    const temp = document.createElement("canvas");
+    temp.width = this.off.width;
+    temp.height = this.off.height;
+    const tctx = temp.getContext("2d");
+    if (tctx) tctx.drawImage(this.off, 0, 0);
+
     this.width = w;
     this.height = h;
+    this.display.width = w;
+    this.display.height = h;
+    this.off.width = w;
+    this.off.height = h;
+
+    if (tctx) {
+      this.octx.drawImage(temp, 0, 0);
+    }
     this.render();
   }
 
-  // ── Coordinate transform: screen → offscreen ─────────────
-  // At zoom=1 pan=0, screen center maps to offscreen center (OFFSCREEN/2, OFFSCREEN/2)
-  private s2o(sx: number, sy: number): { x: number; y: number } {
-    const ocx = OFFSCREEN / 2;
-    const ocy = OFFSCREEN / 2;
+  private toCanvas(sx: number, sy: number): { x: number; y: number } {
     return {
-      x: ocx + (sx - this.width / 2 - this.panX) / this.zoom,
-      y: ocy + (sy - this.height / 2 - this.panY) / this.zoom,
+      x: (sx - this.panX) / this.zoom,
+      y: (sy - this.panY) / this.zoom,
     };
   }
 
-  // ── Render viewport from offscreen to display ─────────────
-  render() {
-    const { width: sw, height: sh, zoom, panX, panY } = this;
-    const ocx = OFFSCREEN / 2;
-    const ocy = OFFSCREEN / 2;
-
-    const srcW = sw / zoom;
-    const srcH = sh / zoom;
-    const srcX = ocx - (sw / 2 + panX) / zoom;
-    const srcY = ocy - (sh / 2 + panY) / zoom;
-
-    this.dctx.clearRect(0, 0, sw, sh);
-    this.dctx.drawImage(this.off, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
-  }
-
-  // ── Undo ─────────────────────────────────────────────────
-  private saveSnapshot() {
-    const snap = this.octx.getImageData(0, 0, OFFSCREEN, OFFSCREEN);
-    this.undoStack.push(snap);
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
-  }
-
-  undo() {
-    const snap = this.undoStack.pop();
-    if (snap) {
-      this.octx.putImageData(snap, 0, 0);
-      this.render();
-    }
-  }
-
-  // ── Clear (transparent, not filled) ──────────────────────
-  clear() {
+  // ── Pen strokes ───────────────────────────────────────────
+  beginStroke(sx: number, sy: number, opts: DrawOptions) {
     this.saveSnapshot();
-    this.octx.clearRect(0, 0, OFFSCREEN, OFFSCREEN);
+    this.strokeActive = true;
+    this.currentOpts = opts;
+    const pt = this.toCanvas(sx, sy);
+    this.lastPoint = pt;
+
+    // Draw immediate initial circle dot so even a tap or pause shows
+    const radius = Math.max(1, (opts.brushSize / 2) / this.zoom);
+    this.octx.save();
+    this.octx.globalCompositeOperation = "source-over";
+    this.octx.fillStyle = opts.color;
+    this.octx.globalAlpha = opts.opacity;
+    this.octx.beginPath();
+    this.octx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+    this.octx.fill();
+    this.octx.restore();
+
+    this.render();
+  }
+
+  continueStroke(sx: number, sy: number) {
+    if (!this.strokeActive || !this.lastPoint) return;
+    const pt = this.toCanvas(sx, sy);
+
+    const dist = Math.hypot(pt.x - this.lastPoint.x, pt.y - this.lastPoint.y);
+    if (dist < 0.5) return;
+
+    this.octx.save();
+    this.octx.globalCompositeOperation = "source-over";
+    this.octx.strokeStyle = this.currentOpts.color;
+    this.octx.lineWidth = this.currentOpts.brushSize / this.zoom;
+    this.octx.lineCap = "round";
+    this.octx.lineJoin = "round";
+    this.octx.globalAlpha = this.currentOpts.opacity;
+
+    this.octx.beginPath();
+    this.octx.moveTo(this.lastPoint.x, this.lastPoint.y);
+    this.octx.lineTo(pt.x, pt.y);
+    this.octx.stroke();
+    this.octx.restore();
+
+    this.lastPoint = pt;
+    this.render();
+  }
+
+  endStroke() {
+    this.strokeActive = false;
+    this.lastPoint = null;
+  }
+
+  // ── Eraser ────────────────────────────────────────────────
+  erase(sx: number, sy: number, size: number) {
+    const pt = this.toCanvas(sx, sy);
+    const radius = Math.max(2, (size / 2) / this.zoom);
+
+    this.octx.save();
+    this.octx.globalCompositeOperation = "destination-out";
+
+    if (this.lastPoint) {
+      this.octx.lineWidth = radius * 2;
+      this.octx.lineCap = "round";
+      this.octx.lineJoin = "round";
+      this.octx.beginPath();
+      this.octx.moveTo(this.lastPoint.x, this.lastPoint.y);
+      this.octx.lineTo(pt.x, pt.y);
+      this.octx.stroke();
+    } else {
+      this.octx.beginPath();
+      this.octx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      this.octx.fill();
+    }
+    this.octx.restore();
+
+    this.lastPoint = pt;
     this.render();
   }
 
@@ -111,12 +164,11 @@ export class DrawingCanvas {
 
   zoomBy(delta: number, anchor?: { x: number; y: number }): boolean {
     const newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom + delta));
-    if (newZoom === this.zoom) return false;
+    if (Math.abs(newZoom - this.zoom) < 1e-4) return false;
 
     if (anchor) {
-      // Keep anchor point fixed on screen
-      this.panX = anchor.x - (anchor.x - this.panX) * (newZoom / this.zoom);
-      this.panY = anchor.y - (anchor.y - this.panY) * (newZoom / this.zoom);
+      this.panX = anchor.x - ((anchor.x - this.panX) / this.zoom) * newZoom;
+      this.panY = anchor.y - ((anchor.y - this.panY) / this.zoom) * newZoom;
     }
     this.zoom = newZoom;
     this.render();
@@ -130,78 +182,54 @@ export class DrawingCanvas {
     this.render();
   }
 
-  // ── Pen strokes ───────────────────────────────────────────
-  beginStroke(sx: number, sy: number, opts: DrawOptions) {
+  // ── Undo / Clear ──────────────────────────────────────────
+  private saveSnapshot() {
+    try {
+      const snap = this.octx.getImageData(0, 0, this.off.width, this.off.height);
+      this.undoStack.push(snap);
+      if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    } catch {
+      // ignore
+    }
+  }
+
+  undo() {
+    const snap = this.undoStack.pop();
+    if (snap) {
+      this.octx.putImageData(snap, 0, 0);
+      this.render();
+    }
+  }
+
+  clear() {
     this.saveSnapshot();
-    this.strokeActive = true;
-    const p = this.s2o(sx, sy);
-    this.lastPoint = p;
-
-    this.octx.globalCompositeOperation = "source-over";
-    this.octx.strokeStyle = opts.color;
-    this.octx.lineWidth = opts.brushSize / this.zoom;
-    this.octx.lineCap = "round";
-    this.octx.lineJoin = "round";
-    this.octx.globalAlpha = opts.opacity;
-
-    this.octx.beginPath();
-    this.octx.moveTo(p.x, p.y);
-  }
-
-  continueStroke(sx: number, sy: number) {
-    if (!this.strokeActive || !this.lastPoint) return;
-    const p = this.s2o(sx, sy);
-
-    // Quadratic bezier for smooth curves
-    const mx = (this.lastPoint.x + p.x) / 2;
-    const my = (this.lastPoint.y + p.y) / 2;
-    this.octx.quadraticCurveTo(this.lastPoint.x, this.lastPoint.y, mx, my);
-    this.octx.stroke();
-    this.octx.beginPath();
-    this.octx.moveTo(mx, my);
-
-    this.lastPoint = p;
+    this.octx.clearRect(0, 0, this.off.width, this.off.height);
     this.render();
   }
 
-  endStroke() {
-    this.strokeActive = false;
-    this.lastPoint = null;
-    this.octx.globalAlpha = 1.0;
-  }
-
-  // ── Eraser ────────────────────────────────────────────────
-  erase(sx: number, sy: number, size: number) {
-    const p = this.s2o(sx, sy);
-    const r = size / 2 / this.zoom;
-    this.octx.globalCompositeOperation = "destination-out";
-    this.octx.beginPath();
-    this.octx.arc(p.x, p.y, r, 0, Math.PI * 2);
-    this.octx.fillStyle = "rgba(0,0,0,1)";
-    this.octx.fill();
-    this.octx.globalCompositeOperation = "source-over";
-    this.render();
+  // ── Render ────────────────────────────────────────────────
+  render() {
+    this.dctx.clearRect(0, 0, this.width, this.height);
+    this.dctx.save();
+    this.dctx.translate(this.panX, this.panY);
+    this.dctx.scale(this.zoom, this.zoom);
+    this.dctx.drawImage(this.off, 0, 0);
+    this.dctx.restore();
   }
 
   // ── Export ────────────────────────────────────────────────
   exportPNG(): string {
-    // Flatten offscreen onto a white background for export
     const tmp = document.createElement("canvas");
     tmp.width = this.width;
     tmp.height = this.height;
     const tctx = tmp.getContext("2d")!;
     tctx.fillStyle = "#0d0d14";
     tctx.fillRect(0, 0, this.width, this.height);
-
-    const { zoom, panX, panY } = this;
-    const ocx = OFFSCREEN / 2;
-    const ocy = OFFSCREEN / 2;
-    const srcW = this.width / zoom;
-    const srcH = this.height / zoom;
-    const srcX = ocx - (this.width / 2 + panX) / zoom;
-    const srcY = ocy - (this.height / 2 + panY) / zoom;
-    tctx.drawImage(this.off, srcX, srcY, srcW, srcH, 0, 0, this.width, this.height);
-
+    tctx.save();
+    tctx.translate(this.panX, this.panY);
+    tctx.scale(this.zoom, this.zoom);
+    tctx.drawImage(this.off, 0, 0);
+    tctx.restore();
     return tmp.toDataURL("image/png");
   }
 }
